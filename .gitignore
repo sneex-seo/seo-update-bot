@@ -1,0 +1,14 @@
+.env
+state.json
+state.json.tmp
+bot.log
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Індекс і проміжні файли бази знань - збираються скриптами
+data/docs_pages.jsonl
+data/ua_hints.json
+data/kb_meta.json
+data/kb_vecs.npy
+data/questions_uk.jsonl
