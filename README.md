@@ -32,7 +32,7 @@ copy .env.example .env
 
 ```
 python bot.py --once     # одна перевірка статусу Google і вхідних /start
-python bot.py            # постійна робота: /start і питання - одразу, Google - раз на POLL_HOURS
+python bot.py            # постійна робота: /start і питання - одразу, Google - раз на POLL_MINUTES (30 хв.)
 python bot.py --test     # тестове повідомлення всім підписникам
 python bot.py --send "Текст"   # ручна розсилка підписникам
 ```

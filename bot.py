@@ -14,7 +14,7 @@ Google Search Status -> Telegram бот.
 кто нажал /start. Никакого TELEGRAM_CHAT_ID нет.
 
 Запуск:
-  python bot.py            # бесконечный цикл, проверка раз в POLL_HOURS часов
+  python bot.py            # бесконечный цикл, проверка раз в POLL_MINUTES минут (по умолч. 30)
   python bot.py --once     # одна проверка и выход (для Планировщика задач)
   python bot.py --test     # отправить тестовое сообщение всем подписчикам
   python bot.py --send "Текст"   # вручную разослать сообщение всем подписчикам
@@ -66,7 +66,19 @@ INCIDENTS_URL = "https://status.search.google.com/incidents.json"
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o").strip()
-POLL_HOURS = float(os.getenv("POLL_HOURS", "4"))
+
+
+def _poll_minutes():
+    """Як часто перевіряти статус Google, хвилин: POLL_MINUTES, за замовч. 30.
+    POLL_HOURS - стара назва (годин), ще читається, якщо POLL_MINUTES не задано.
+    Не частіше ніж раз на 5 хвилин."""
+    raw_m = os.getenv("POLL_MINUTES", "").strip()
+    raw_h = os.getenv("POLL_HOURS", "").strip()
+    minutes = float(raw_m) if raw_m else float(raw_h) * 60 if raw_h else 30.0
+    return max(5.0, minutes)
+
+
+POLL_MINUTES = _poll_minutes()
 LOOKBACK_DAYS = int(os.getenv("LOOKBACK_DAYS", "90"))
 # Админы (chat_id через запятую в .env) - им доступны /check, /announce, /stats
 ADMIN_IDS = [c.strip() for c in os.getenv("ADMIN_IDS", "").split(",") if c.strip()]
@@ -1150,15 +1162,15 @@ def run_loop():
     """Always-on режим. Один процес робить ДВА діла одночасно:
       1) РЕАЛЬНИЙ ЧАС: відповіді на питання (RAG) і /start - через long-poll
          getUpdates (~25 с, фактично миттєво), у кожній ітерації циклу;
-      2) СПОВІЩЕННЯ: перевірка статусу Google раз на POLL_HOURS і розсилка
+      2) СПОВІЩЕННЯ: перевірка статусу Google раз на POLL_MINUTES і розсилка
          стартів/фіналів апдейтів підписникам.
 
     Два блоки захищені незалежно: збій перевірки Google НЕ підвішує відповіді на
     питання, і навпаки. Тому бот «завжди відповідає в реальному часі»."""
     log.info("🤖 Бот запущено (always-on). Питання/RAG - у реальному часі; "
-             "сповіщення про апдейти Google - кожні %s год. KB: %s.",
-             POLL_HOURS, "увімкнено" if kb.available() else "вимкнено (немає індексу)")
-    google_interval = POLL_HOURS * 3600
+             "сповіщення про апдейти Google - кожні %g хв. KB: %s.",
+             POLL_MINUTES, "увімкнено" if kb.available() else "вимкнено (немає індексу)")
+    google_interval = POLL_MINUTES * 60
     last_google = 0.0
     incidents, history = [], []
     err_streak = 0  # скільки getUpdates поспіль впало - для наростаючої паузи
@@ -1172,8 +1184,8 @@ def run_loop():
                 incidents = fetch_incidents()
                 history = [i for i in incidents if i.get("end")]
             except Exception as e:  # noqa: BLE001
-                log.warning("Перевірка Google не вдалася (повтор за %sг): %s",
-                            POLL_HOURS, e)
+                log.warning("Перевірка Google не вдалася (повтор за %g хв.): %s",
+                            POLL_MINUTES, e)
 
         # --- блок 2: реальний час - питання та /start (long-poll до ~25с) ---
         try:

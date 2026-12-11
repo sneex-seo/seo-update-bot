@@ -175,3 +175,18 @@ def test_first_run_is_silent_for_history(sent):
     state["initialized"] = False
     bot._check_incidents(state, [CORE_DONE, ANNOUNCED])
     assert len(sent) == 1 and sent[0].startswith("🟡 Анонс")
+
+
+@pytest.mark.parametrize("env, minutes", [
+    ({}, 30.0),
+    ({"POLL_MINUTES": "15"}, 15.0),
+    ({"POLL_HOURS": "4"}, 240.0),
+    ({"POLL_MINUTES": "30", "POLL_HOURS": "4"}, 30.0),
+    ({"POLL_MINUTES": "1"}, 5.0),
+])
+def test_poll_minutes(monkeypatch, env, minutes):
+    monkeypatch.delenv("POLL_MINUTES", raising=False)
+    monkeypatch.delenv("POLL_HOURS", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert bot._poll_minutes() == minutes
