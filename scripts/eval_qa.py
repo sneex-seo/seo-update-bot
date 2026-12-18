@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Нагрузочный тест качества RAG-Q&A: гоняет набор вопросов через kb.answer,
-оценивает каждый ответ GPT-судьёй (gpt-4o-mini), пишет отчёт.
+оценивает каждый ответ GPT-судьёй (kb.SMALL_MODEL, gpt-6-luna), пишет отчёт.
 
 Запуск: python scripts/eval_qa.py [путь_к_отчёту.md]
 """
@@ -10,7 +10,6 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 
-import requests
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
@@ -24,7 +23,7 @@ except ImportError:
 import kb  # noqa: E402
 
 KEY = os.getenv("OPENAI_API_KEY", "").strip()
-JUDGE_MODEL = "gpt-4o-mini"
+JUDGE_MODEL = kb.SMALL_MODEL
 
 QUESTIONS = [
     # --- індексація / сканування ---
@@ -149,15 +148,11 @@ def judge(q, answer, sources):
         f"Питання: {q}\n\nВідповідь бота: {answer}\n\nДжерела: {sources}"
     )
     try:
-        r = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
-            json={"model": JUDGE_MODEL, "messages": [{"role": "user", "content": prompt}],
-                  "temperature": 0, "response_format": {"type": "json_object"}},
-            timeout=60,
-        )
-        r.raise_for_status()
-        return json.loads(r.json()["choices"][0]["message"]["content"])
+        return json.loads(kb.chat({"model": JUDGE_MODEL,
+                                   "messages": [{"role": "user", "content": prompt}],
+                                   "temperature": 0,
+                                   "response_format": {"type": "json_object"}},
+                                  timeout=60, key=KEY))
     except Exception as e:  # noqa: BLE001
         return {"score": 0, "verdict": "error", "note": str(e)[:80]}
 

@@ -65,7 +65,8 @@ INCIDENTS_URL = "https://status.search.google.com/incidents.json"
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o").strip()
+# gpt-4o OpenAI вимикає в API 14.01.2027; заміна - gpt-6-luna (див. kb.py)
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "").strip() or kb.DEFAULT_CHAT_MODEL
 
 
 def _poll_minutes():
@@ -539,21 +540,9 @@ def gpt_analysis(incident, history):
     )
 
     try:
-        r = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {OPENAI_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": OPENAI_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.5,
-            },
-            timeout=90,
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
+        return kb.chat({"model": OPENAI_MODEL,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.5}, timeout=90, key=OPENAI_API_KEY)
     except Exception as e:  # noqa: BLE001
         log.warning("GPT-аналіз не вдався: %s", e)
         return None

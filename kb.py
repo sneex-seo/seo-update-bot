@@ -18,12 +18,16 @@ BASE = os.path.dirname(os.path.realpath(__file__))
 META_PATH = os.path.join(BASE, "data", "kb_meta.json")
 VECS_PATH = os.path.join(BASE, "data", "kb_vecs.npy")
 EMBED_MODEL = "text-embedding-3-small"
-TRANSLATE_MODEL = "gpt-4o-mini"
-RERANK_MODEL = "gpt-4o-mini"
+# gpt-4o і gpt-4o-mini OpenAI вимикає в API 14.01.2027, рекомендована заміна -
+# gpt-6-luna. Вона ж дешевша: $0.10 / $0.50 за 1M токенів (gpt-4o-mini $0.15 / $0.60).
+DEFAULT_CHAT_MODEL = "gpt-6-luna"
+SMALL_MODEL = os.getenv("KB_SMALL_MODEL", "").strip() or DEFAULT_CHAT_MODEL
+TRANSLATE_MODEL = SMALL_MODEL
+RERANK_MODEL = SMALL_MODEL
 # Поиск и по оригиналу (укр. — держит qa-базу), и по англ. перефразу (поднимает
 # англоязычные доки Google), max-pool скоров. Закрывает кросс-язычный разрыв.
 QUERY_FUSION = os.getenv("QUERY_FUSION", "on").strip().lower() in ("1", "true", "on", "yes")
-# Реранкинг: из большого пула кандидатов gpt-4o-mini отбирает реально релевантные
+# Реранкинг: из большого пула кандидатов малая модель отбирает реально релевантные
 # (убивает qa-шум, что набирает высокий косинус, но не по теме).
 RERANK = os.getenv("RERANK", "on").strip().lower() in ("1", "true", "on", "yes")
 POOL_DOC, POOL_QA = 16, 8   # кандидаты на реранкинг
@@ -73,6 +77,37 @@ def _key():
     return os.getenv("OPENAI_API_KEY", "").strip()
 
 
+def answer_model():
+    return os.getenv("OPENAI_MODEL", "").strip() or DEFAULT_CHAT_MODEL
+
+
+def chat(payload, timeout=60, key=None):
+    """POST /v1/chat/completions -> текст відповіді.
+
+    temperature у моделей GPT-5 і новіших працює лише з reasoning_effort="none",
+    а gpt-4o / gpt-4.1 параметра reasoning_effort не знають. Тому додаємо його
+    тільки новим моделям. Якщо API все одно відхилить ці параметри (400),
+    повторюємо запит без них, із налаштуваннями моделі за замовчуванням."""
+    payload = dict(payload)
+    if "temperature" in payload and not payload["model"].startswith(("gpt-3", "gpt-4")):
+        payload.setdefault("reasoning_effort", "none")
+    headers = {"Authorization": f"Bearer {key or _key()}",
+               "Content-Type": "application/json"}
+    url = "https://api.openai.com/v1/chat/completions"
+    r = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    if r.status_code == 400:
+        msg = r.text.lower()
+        bad = [k for k in ("temperature", "reasoning_effort") if k in payload and k in msg]
+        if bad:
+            log.warning("OpenAI відхилив %s для %s - повторюю без них",
+                        ", ".join(bad), payload["model"])
+            payload.pop("temperature", None)
+            payload.pop("reasoning_effort", None)
+            r = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"].strip()
+
+
 def _embed(text):
     r = requests.post(
         "https://api.openai.com/v1/embeddings",
@@ -90,19 +125,11 @@ def _translate_query(q):
     """UA/RU-вопрос -> английский поисковый запрос + ключевики (для матчинга англ.
     доков Google). При ошибке вернёт '' и поиск пойдёт только по оригиналу."""
     try:
-        r = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {_key()}",
-                     "Content-Type": "application/json"},
-            json={"model": TRANSLATE_MODEL, "temperature": 0,
-                  "messages": [{"role": "user", "content":
-                      "Translate this SEO question to a concise English search "
-                      "query and add 3-5 key English SEO terms. One line, no "
-                      f"quotes:\n{q}"}]},
-            timeout=30,
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
+        return chat({"model": TRANSLATE_MODEL, "temperature": 0,
+                     "messages": [{"role": "user", "content":
+                         "Translate this SEO question to a concise English search "
+                         "query and add 3-5 key English SEO terms. One line, no "
+                         f"quotes:\n{q}"}]}, timeout=30)
     except Exception as e:  # noqa: BLE001
         log.warning("Query-translate помилка: %s", e)
         return ""
@@ -147,7 +174,7 @@ def hybrid_search(query, n_doc=N_DOC, n_qa=N_QA):
 
 
 def _rerank(query, cands, keep=KEEP):
-    """gpt-4o-mini выбирает из пула кандидатов реально релевантные вопросу куски,
+    """Малая модель выбирает из пула кандидатов реально релевантные вопросу куски,
     отбрасывая высокоскоринговый, но не по теме qa-шум. При ошибке — топ по скору."""
     snippets = "\n".join(f"[{i}] {m['text'][:280]}" for i, (m, s) in enumerate(cands))
     prompt = (
@@ -158,17 +185,10 @@ def _rerank(query, cands, keep=KEEP):
         '{"ids": [номери, від найрелевантнішого]}.\n\n' + snippets
     )
     try:
-        r = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {_key()}",
-                     "Content-Type": "application/json"},
-            json={"model": RERANK_MODEL, "temperature": 0,
-                  "response_format": {"type": "json_object"},
-                  "messages": [{"role": "user", "content": prompt}]},
-            timeout=45,
-        )
-        r.raise_for_status()
-        ids = json.loads(r.json()["choices"][0]["message"]["content"]).get("ids", [])
+        ids = json.loads(chat({"model": RERANK_MODEL, "temperature": 0,
+                               "response_format": {"type": "json_object"},
+                               "messages": [{"role": "user", "content": prompt}]},
+                              timeout=45)).get("ids", [])
         order = [cands[i] for i in ids if isinstance(i, int) and 0 <= i < len(cands)]
         if order:
             return order[:keep]
@@ -242,17 +262,9 @@ def answer(query):
         f"Питання: {query}\n\nКонтекст:\n" + "\n\n".join(context)
     )
     try:
-        r = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {_key()}",
-                     "Content-Type": "application/json"},
-            json={"model": os.getenv("OPENAI_MODEL", "gpt-4o").strip(),
-                  "messages": [{"role": "user", "content": prompt}],
-                  "temperature": 0},
-            timeout=90,
-        )
-        r.raise_for_status()
-        text = r.json()["choices"][0]["message"]["content"].strip()
+        text = chat({"model": answer_model(),
+                     "messages": [{"role": "user", "content": prompt}],
+                     "temperature": 0}, timeout=90)
     except Exception as e:  # noqa: BLE001
         log.warning("KB answer помилка: %s", e)
         return None, []
@@ -270,7 +282,7 @@ def answer(query):
     return text, sources[:3]
 
 
-VERIFY_MODEL = "gpt-4o-mini"
+VERIFY_MODEL = SMALL_MODEL
 
 
 def _verify(query, draft, context_text):
@@ -291,17 +303,9 @@ def _verify(query, draft, context_text):
         f"ПИТАННЯ: {query}\n\nКОНТЕКСТ:\n{context_text}\n\nЧЕРНЕТКА:\n{draft}"
     )
     try:
-        r = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {_key()}",
-                     "Content-Type": "application/json"},
-            json={"model": VERIFY_MODEL,
-                  "messages": [{"role": "user", "content": prompt}],
-                  "temperature": 0},
-            timeout=60,
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"].strip()
+        return chat({"model": VERIFY_MODEL,
+                     "messages": [{"role": "user", "content": prompt}],
+                     "temperature": 0}, timeout=60)
     except Exception as e:  # noqa: BLE001
         log.warning("KB verify помилка (лишаю чернетку): %s", e)
         return draft

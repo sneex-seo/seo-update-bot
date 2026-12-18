@@ -28,7 +28,10 @@ except ImportError:
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 EMBED_MODEL = "text-embedding-3-small"
-HINT_MODEL = "gpt-4o-mini"
+sys.path.insert(0, BASE)
+import kb  # noqa: E402
+
+HINT_MODEL = kb.SMALL_MODEL  # gpt-6-luna: gpt-4o-mini OpenAI вимикає 14.01.2027
 DOCS = os.path.join(BASE, "data", "docs_pages.jsonl")
 QUESTIONS = os.path.join(BASE, "data", "questions_uk.jsonl")
 META_OUT = os.path.join(BASE, "data", "kb_meta.json")
@@ -68,16 +71,8 @@ def _ua_hint(title, body):
         "питання. Тільки рядок, без пояснень і лапок.\n\n"
         f"Title: {title}\nУривок: {body[:600]}"
     )
-    r = requests.post(
-        "https://api.openai.com/v1/chat/completions",
-        headers={"Authorization": f"Bearer {OPENAI_API_KEY}",
-                 "Content-Type": "application/json"},
-        json={"model": HINT_MODEL, "messages": [{"role": "user", "content": prompt}],
-              "temperature": 0},
-        timeout=60,
-    )
-    r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"].strip().replace("\n", " ")
+    return kb.chat({"model": HINT_MODEL, "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0}, timeout=60, key=OPENAI_API_KEY).replace("\n", " ")
 
 
 def build_hints(pages):
