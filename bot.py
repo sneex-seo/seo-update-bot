@@ -27,7 +27,7 @@ import json
 import time
 import html
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import requests
 
@@ -244,15 +244,87 @@ def phase(incident):
     return "rolling_out"
 
 
+# «Released the December 2026 core update on December 2, 2026.» - дата старту
+# прямо в тексті. Google буває публікує такий запис заднім числом: December 2026
+# core update розгортався з 2 грудня, а запис з'явився лише 16 грудня.
+_STATED_DATE_RX = re.compile(
+    r"\bon\s+(" + "|".join(m.capitalize() for m in EN_MONTHS) + r")\s+(\d{1,2}),?\s+(\d{4})",
+    re.I)
+
+
+def stated_release_date(incident):
+    """Дата старту, названа в тексті запису «Released ... on <Month> <day>, <year>»,
+    або None, якщо Google її не вказав."""
+    u = release_update(incident)
+    m = _STATED_DATE_RX.search((u or {}).get("text") or "")
+    if not m:
+        return None
+    try:
+        return date(int(m.group(3)), EN_MONTHS.index(m.group(1).lower()) + 1,
+                    int(m.group(2)))
+    except ValueError:
+        return None
+
+
+def _pacific_date(dt):
+    pac = to_pacific(dt)
+    return (pac or dt).date() if dt else None
+
+
 def rollout_start(incident):
-    """Фактичний старт. Без анонсу це begin інциденту (як на статус-сторінці);
-    після анонсу begin = дата анонсу, тому беремо час запису «Released ...»."""
+    """Фактичний старт. Якщо Google назвав дату в записі «Released ... on <дата>»,
+    беремо її (північ за US/Pacific). Інакше без анонсу - begin інциденту (як на
+    статус-сторінці), після анонсу - час запису «Released ...», бо begin = анонс."""
+    d = stated_release_date(incident)
+    if d:
+        midnight = datetime(d.year, d.month, d.day)
+        try:
+            from zoneinfo import ZoneInfo
+            return midnight.replace(tzinfo=ZoneInfo("America/Los_Angeles")) \
+                .astimezone(timezone.utc)
+        except Exception:  # noqa: BLE001 (tzdata може бути відсутня)
+            return midnight.replace(tzinfo=timezone.utc)
     u = release_update(incident) if was_preannounced(incident) else None
     if u:
         dt = parse_dt(u.get("when") or u.get("created"))
         if dt:
             return dt
     return parse_dt(incident.get("begin"))
+
+
+def release_reported_late(incident):
+    """Дата (US/Pacific), коли Google опублікував запис про старт, якщо це сталося
+    пізніше названої в ньому дати старту; інакше None."""
+    d = stated_release_date(incident)
+    u = release_update(incident)
+    if not d or not u:
+        return None
+    reported = _pacific_date(parse_dt(u.get("when") or u.get("created")))
+    return reported if reported and reported > d else None
+
+
+def start_text(incident):
+    """Рядок «Початок» для апдейту. Дата з тексту Google - без години (її Google
+    не називає) і з поміткою, якщо про старт повідомили заднім числом."""
+    d = stated_release_date(incident)
+    if not d:
+        return start_line(rollout_start(incident))
+    line = ukr_date(d)
+    late = release_reported_late(incident)
+    if late:
+        line += f" (Google повідомив лише {late.day} {UA_MONTHS_GEN[late.month]})"
+    return line
+
+
+def rollout_duration(incident):
+    """Тривалість розгортання до end. Якщо старт відомий лише як дата, рахуємо
+    календарні дні за US/Pacific, без вигаданих годин."""
+    end = parse_dt(incident.get("end"))
+    d = stated_release_date(incident)
+    if d and end:
+        days = (_pacific_date(end) - d).days
+        return f"{days} дн." if days > 0 else "менше доби"
+    return fmt_duration(rollout_start(incident), end)
 
 
 def announce_time(incident):
@@ -643,7 +715,6 @@ def build_open_message(incident, history):
 def build_start_message(incident, history):
     desc = incident.get("external_desc", "Google update")
     kind = update_kind(desc)
-    begin = rollout_start(incident)
     estimate = rollout_estimate(incident)
 
     e = html.escape
@@ -652,7 +723,7 @@ def build_start_message(incident, history):
         f"🔴 <b>Старт: {e(desc)}</b>",
         e(_link(incident)),
         "",
-        f"<b>Початок:</b> {e(start_line(begin))}",
+        f"<b>Початок:</b> {e(start_text(incident))}",
     ]
     if was_preannounced(incident):
         parts.append(f"<b>Анонс був:</b> {e(start_line(announce_time(incident)))}")
@@ -690,15 +761,14 @@ def build_end_message(incident):
     kind = update_kind(desc)
     is_core = kind == "broad core update"
     is_spam = kind == "spam update"
-    begin = rollout_start(incident)
     end = parse_dt(incident.get("end"))
-    duration = fmt_duration(begin, end)
+    duration = rollout_duration(incident)
 
     e = html.escape
     parts = [
         f"🟢 <b>Завершено: {e(desc)}</b>",
         "",
-        f"<b>Початок:</b> {e(start_line(begin))}",
+        f"<b>Початок:</b> {e(start_text(incident))}",
         f"<b>Завершення:</b> {e(start_line(end))}",
         f"<b>Тривалість розгортання:</b> {e(duration)}",
         "",
@@ -762,14 +832,13 @@ def recent_finished(incidents):
 
 def build_recent_finished_message(inc):
     desc = inc.get("external_desc", "Google update")
-    begin = rollout_start(inc)
     end = parse_dt(inc.get("end"))
     e = html.escape
     return (
         "ℹ️ Наразі активних апдейтів Google немає.\n\n"
         f"Останній апдейт: <b>{e(desc)}</b>\n"
         f"Завершився: {e(start_line(end))}\n"
-        f"Тривалість розгортання: {e(fmt_duration(begin, end))}\n\n"
+        f"Тривалість розгортання: {e(rollout_duration(inc))}\n\n"
         "Я повідомлю, щойно Google запустить наступний."
     )
 

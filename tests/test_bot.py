@@ -41,6 +41,16 @@ CORE_DONE = incident(
      upd("2030-11-24T14:03:26+00:00", "The rollout was complete as of November 24, 2030.")],
     end="2030-11-24T14:03:00+00:00")
 
+# Google опублікував запис про старт заднім числом (як December 2026 core update:
+# розгортання з 2 грудня, запис «Released ... on December 2» - 16 грудня).
+BACKDATED = dict(ANNOUNCED, updates=ANNOUNCED["updates"] + [
+    upd("2030-12-16T16:35:47+00:00",
+        "Released the December 2030 core update on December 2, 2030. This core "
+        "update applies to all locations and languages. The rollout may take up "
+        "to 3 weeks to complete.")])
+BACKDATED_DONE = dict(BACKDATED, end="2030-12-18T10:10:00+00:00", updates=BACKDATED["updates"] + [
+    upd("2030-12-18T10:09:53+00:00", "The rollout was complete as of December 18, 2030.")])
+
 SERVING = incident(
     "srv", "Serving was experiencing an issue", "2030-02-25T03:55:00+00:00",
     [upd("2030-02-25T04:00:00+00:00", "Serving was experiencing an issue."),
@@ -70,6 +80,32 @@ def test_rollout_start_after_announce_is_release_time():
     assert bot.rollout_start(RELEASED_AFTER_ANNOUNCE).isoformat().startswith("2030-12-10T16:00")
     # без анонсу - begin інциденту, як на статус-сторінці
     assert bot.rollout_start(CORE_DONE).isoformat().startswith("2030-11-10T18:06")
+
+
+def test_backdated_release_uses_date_from_text():
+    assert bot.stated_release_date(BACKDATED).isoformat() == "2030-12-02"
+    assert bot.rollout_start(BACKDATED).isoformat().startswith("2030-12-02T08:00")
+    assert bot.release_reported_late(BACKDATED).isoformat() == "2030-12-16"
+    # без дати в тексті - як і раніше, час запису «Released»
+    assert bot.stated_release_date(RELEASED_AFTER_ANNOUNCE) is None
+    assert bot.release_reported_late(RELEASED_AFTER_ANNOUNCE) is None
+
+
+def test_backdated_release_messages():
+    msg = text(bot.build_start_message(BACKDATED, []))
+    assert "Початок: 2 грудня 2030 року (Google повідомив лише 16 грудня)" in msg
+    assert "Розгортання: до 3 тижнів" in msg
+    msg = text(bot.build_end_message(BACKDATED_DONE))
+    assert "Початок: 2 грудня 2030 року (Google повідомив лише 16 грудня)" in msg
+    assert "Тривалість розгортання: 16 дн." in msg
+    assert "Тривалість розгортання: 16 дн." in text(bot.build_recent_finished_message(BACKDATED_DONE))
+
+
+def test_same_day_stated_date_has_no_note():
+    spam = dict(SPAM, updates=[upd("2030-12-08T16:29:34+00:00",
+                "Released the December 2030 spam update on December 8, 2030.")])
+    msg = text(bot.build_start_message(spam, []))
+    assert "Початок: 8 грудня 2030 року\n" in msg and "повідомив лише" not in msg
 
 
 @pytest.mark.parametrize("phrase, expected", [
